@@ -11,6 +11,15 @@ public sealed class TerrainScene
 
     private const int Plane = Grid * Grid;
 
+    private readonly record struct Layout(int Usable, int Border)
+    {
+        public int Grid => Usable + Border * 2;
+    }
+
+    private Layout _heightLayout = new(Usable, Border);
+    private Layout _materialLayout = new(Usable, Border);
+    private byte[] _indexToLayer = MaterialLayers.IndexToLayer;
+
     public readonly record struct Tile(
         float MinX, float MinZ, float Size, string Name, float HeightMin, float HeightMax);
 
@@ -83,6 +92,27 @@ public sealed class TerrainScene
     public List<(float U, float V)> MaterialScales { get; private set; } = [];
 
     public List<float> MaterialMicro { get; private set; } = [];
+
+    public uint Version { get; private set; }
+
+    public bool IsOcarina => (Version & 0xFF00) == 0x0100 && (Version & 0xFF) is >= 0x0B and <= 0x0D;
+
+    public IReadOnlyList<TerrainImageInfo> ImageInfos { get; private set; } = [];
+
+    public int HeightGridSize => _heightLayout.Grid;
+
+    public int MaterialGridSize => _materialLayout.Grid;
+
+    /// <summary>The texture layer each stored material index names.</summary>
+    public IReadOnlyList<byte> MaterialIndexToLayer => _indexToLayer;
+
+    /// <summary>The layer stored under this file extension - <c>hght</c>, <c>water.extm</c> - if the scene has one.</summary>
+    public TerrainImageInfo? ImageInfoOf(string extension)
+    {
+        foreach (TerrainImageInfo info in ImageInfos)
+            if (info.FileExtension == extension) return info;
+        return null;
+    }
 
     /// <summary>
     /// Maps a file the scene would read to the file to actually read - a mod's copy where it
@@ -181,18 +211,45 @@ public sealed class TerrainScene
     private void ReadScene(string path)
     {
         byte[] d = File.ReadAllBytes(path);
+        if (d.Length > 0x10 && d[0] == 'T' && d[1] == 'S' && d[2] == 'C' && d[3] == 'Z')
+        {
+            try
+            {
+                using Decompressor dec = new();
+                d = dec.Unwrap(d.AsSpan(0x10)).ToArray();
+            }
+            catch (ZstdException)
+            {
+                return;
+            }
+        }
         if (d.Length < 0x80 || d[0] != 'T' || d[1] != 'S' || d[2] != 'C' || d[3] != 'B') return;
 
         float F32(int o) => BitConverter.ToSingle(d, o);
         int U32(int o) => (int)BinaryPrimitives.ReadUInt32LittleEndian(d.AsSpan(o));
 
+        if (U32(0x08) != 1) return;
+
+        Version = (uint)U32(0x04);
+        ImageInfos = ReadImageInfos(d, IsOcarina);
+
+        if (IsOcarina)
+        {
+            if (ImageInfoOf("hght") is { Width: > 0 } height) _heightLayout = new(height.Width, height.Margin);
+            if (ImageInfoOf("mate") is { Width: > 0 } material) _materialLayout = new(material.Width, material.Margin);
+        }
+
         float worldScale = F32(0x10);
         HeightRange = F32(0x14);
         int areaCount = U32(0x38);
         int matCount = U32(0x34);
+        float offsetX = F32(0x50), offsetZ = F32(0x54);
 
         int areaArray = 0x78 + U32(0x78);
         int matArray = 0x74 + U32(0x74);
+
+        byte[] layers = new byte[matCount];
+        Array.Fill(layers, MaterialLayers.NoMaterial);
 
         MaterialScales = new List<(float U, float V)>(matCount);
         MaterialMicro = new List<float>(matCount);
@@ -208,9 +265,14 @@ public sealed class TerrainScene
                 continue;
             }
 
+            layers[i] = (byte)U32(info);
             MaterialScales.Add((F32(info + 0x10), F32(info + 0x14)));
             MaterialMicro.Add(F32(info + 0x20));
         }
+
+        if (IsOcarina) _indexToLayer = layers;
+
+        byte heightType = ImageInfoOf("hght")?.TypeId ?? 0;
 
         List<(float X, float Z, float Scale, string Name, float HMin, float HMax)> areas = new(areaCount);
         for (int i = 0; i < areaCount; i++)
@@ -235,7 +297,7 @@ public sealed class TerrainScene
                 if (fp + 4 > d.Length) break;
                 int file = fp + U32(fp);
                 if (file < 0 || file + 0x28 > d.Length) continue;
-                if (U32(file) != 0) continue;
+                if (IsOcarina ? TypeIdOf(d[file + 1]) != heightType : U32(file) != 0) continue;
                 hMin = F32(file + 0x20);
                 hMax = F32(file + 0x24);
                 break;
@@ -258,7 +320,7 @@ public sealed class TerrainScene
             foreach (var a in areas)
             {
                 if (MathF.Abs(a.Scale - scale) > 1e-6f) continue;
-                Tile t = new(a.X * worldScale - size * 0.5f, a.Z * worldScale - size * 0.5f, size,
+                Tile t = new((a.X + offsetX) * worldScale - size * 0.5f, (a.Z + offsetZ) * worldScale - size * 0.5f, size,
                              a.Name, a.HMin, a.HMax);
                 tiles.Add(t);
                 ox = MathF.Min(ox, t.MinX);
@@ -279,6 +341,55 @@ public sealed class TerrainScene
         }
 
         Bounds = (minX, minZ, maxX, maxZ);
+    }
+
+    private static byte TypeIdOf(byte packed) => (byte)(packed >> 5 | packed << 3);
+
+    private static List<TerrainImageInfo> ReadImageInfos(byte[] d, bool ocarina)
+    {
+        List<TerrainImageInfo> infos = [];
+
+        int I32(int o) => BinaryPrimitives.ReadInt32LittleEndian(d.AsSpan(o));
+
+        string Text(int field)
+        {
+            int offset = I32(field);
+            if (offset == 0) return "";
+
+            int at = field + offset;
+            if (at < 0 || at >= d.Length) return "";
+
+            int end = Array.IndexOf(d, (byte)0, at);
+            return end < 0 ? "" : System.Text.Encoding.ASCII.GetString(d, at, end - at);
+        }
+
+        int count = I32(0x30), tableOffset = I32(0x70);
+        if (tableOffset == 0) return infos;
+
+        int table = 0x70 + tableOffset;
+        for (int i = 0; i < count; i++)
+        {
+            int field = table + i * 4;
+            if (field < 0 || field + 4 > d.Length) break;
+
+            int e = field + I32(field);
+            if (e < 0 || e + 0x70 > d.Length || d[e + 1] == 0xE0) continue;
+
+            infos.Add(new TerrainImageInfo
+            {
+                TypeId = TypeIdOf(d[e + 1]),
+                Width = I32(e + 0x10),
+                Margin = I32(e + 0x14),
+                Flags = (uint)I32(e + 0x50),
+                TypeName = Text(e + 0x60),
+                FileExtension = Text(e + 0x64),
+                ResourceClass = Text(e + 0x6C),
+                ArrayCount = ocarina ? I32(e + 0x18) : 0,
+                MipCount = ocarina ? I32(e + 0x1C) : 0,
+                FormatCode = ocarina ? BinaryPrimitives.ReadUInt16LittleEndian(d.AsSpan(e + 0x20)) : (ushort)0,
+            });
+        }
+        return infos;
     }
 
     public List<Tile> TilesIn(int level, float minX, float minZ, float maxX, float maxZ)
@@ -494,7 +605,7 @@ public sealed class TerrainScene
     }
 
     public float HeightFrom(Tile source, float x, float z)
-        => HeightsOf(source) is { } h ? ToWorld(source, h[TexelOf(source, x, z)]) : 0f;
+        => HeightsOf(source) is { } h ? ToWorld(source, h[TexelOf(source, x, z, _heightLayout)]) : 0f;
 
     public (int LayerA, int LayerB, float Blend)? SampleMaterial(int maxLevel, float x, float z)
     {
@@ -524,7 +635,7 @@ public sealed class TerrainScene
                 _lastMate = m;
             }
 
-            int o = TexelOf(tile, x, z);
+            int o = TexelOf(tile, x, z, _materialLayout);
 
             if (m.A[o] == MaterialLayers.NoMaterial && m.B[o] == MaterialLayers.NoMaterial) continue;
 
@@ -655,8 +766,9 @@ public sealed class TerrainScene
 
     public float HeightAt(Tile tile, ushort[] heights, int x, int z)
     {
-        int o = (Math.Clamp(z, -Border, Usable + 1) + Border) * Grid
-              + Math.Clamp(x, -Border, Usable + 1) + Border;
+        Layout l = _heightLayout;
+        int o = (Math.Clamp(z, -l.Border, l.Usable + l.Border - 1) + l.Border) * l.Grid
+              + Math.Clamp(x, -l.Border, l.Usable + l.Border - 1) + l.Border;
         return ToWorld(tile, heights[o]);
     }
 
@@ -668,18 +780,18 @@ public sealed class TerrainScene
         {
             if (!TryTileAt(l, x, z, out Tile tile)) continue;
             if (HeightsOf(tile) is not ushort[] h) continue;
-            return ToWorld(tile, h[TexelOf(tile, x, z)]);
+            return ToWorld(tile, h[TexelOf(tile, x, z, _heightLayout)]);
         }
         return null;
     }
 
     public bool Covers(int level, float x, float z) => HeightAtWorld(level, x, z) is not null;
 
-    private static int TexelOf(Tile tile, float x, float z)
+    private static int TexelOf(Tile tile, float x, float z, Layout l)
     {
-        int tx = Math.Clamp((int)((x - tile.MinX) / tile.Size * Usable), 0, Usable - 1);
-        int tz = Math.Clamp((int)((z - tile.MinZ) / tile.Size * Usable), 0, Usable - 1);
-        return (tz + Border) * Grid + tx + Border;
+        int tx = Math.Clamp((int)((x - tile.MinX) / tile.Size * l.Usable), 0, l.Usable - 1);
+        int tz = Math.Clamp((int)((z - tile.MinZ) / tile.Size * l.Usable), 0, l.Usable - 1);
+        return (tz + l.Border) * l.Grid + tx + l.Border;
     }
 
     private bool Load(string tileName, string kind)
@@ -690,6 +802,26 @@ public sealed class TerrainScene
         char level = id[0];
         if (!int.TryParse(id[1..], System.Globalization.NumberStyles.HexNumber,
                           null, out int index)) return false;
+
+        // The game asks for a tile by its own path, and how a retail dump packs those is not
+        // known here, so a loose file and an archive of siblings are both tried.
+        if (IsOcarina)
+        {
+            string loose = _resolve(Path.Combine(_archiveDir, $"{tileName}.{kind}"));
+            if (_opened.Add(loose) && File.Exists(loose))
+            {
+                try
+                {
+                    byte[] file = File.ReadAllBytes(loose);
+                    if (Tarb.Is(file)) StoreTarb(kind, KeyOf(tileName), Tarb.Read(file));
+                }
+                catch
+                {
+                    return false;
+                }
+                return Holds(kind, KeyOf(tileName));
+            }
+        }
 
         string archive = _resolve(Path.Combine(_archiveDir, $"{level}{index & ~3:X8}.{kind}.ta.zs"));
         if (!_opened.Add(archive)) return false;
@@ -705,6 +837,13 @@ public sealed class TerrainScene
             {
                 int dot = name.IndexOf('.');
                 string key = KeyOf(dot > 0 ? name[..dot] : name);
+
+                // The game only reads a tile from its container; a bare entry is not one it knows.
+                if (IsOcarina)
+                {
+                    if (Tarb.Is(bytes)) StoreTarb(kind, key, Tarb.Read(bytes));
+                    continue;
+                }
 
                 if (kind == "mate")
                 {
@@ -743,15 +882,73 @@ public sealed class TerrainScene
             return false;
         }
 
-        string want = KeyOf(tileName);
-        return kind switch
+        return Holds(kind, KeyOf(tileName));
+    }
+
+    private bool Holds(string kind, string key) => kind switch
+    {
+        "mate" => _materials.ContainsKey(key),
+        "bake.extm" => _bakes.ContainsKey(key),
+        "water.extm" => _water.ContainsKey(key),
+        "grass.extm" => _grass.ContainsKey(key),
+        _ => _heights.ContainsKey(key),
+    };
+
+    private void StoreTarb(string kind, string key, Tarb tile)
+    {
+        if (ImageInfoOf(kind) is not { } layer || tile.Grid != layer.GridSize) return;
+
+        byte[] pixels = tile.Pixels(layer);
+        int side = layer.GridSize, plane = side * side;
+        if (pixels.Length < plane * layer.BytesPerTexel) return;
+
+        switch (kind, layer.BytesPerTexel)
         {
-            "mate" => _materials.ContainsKey(want),
-            "bake.extm" => _bakes.ContainsKey(want),
-            "water.extm" => _water.ContainsKey(want),
-            "grass.extm" => _grass.ContainsKey(want),
-            _ => _heights.ContainsKey(want),
-        };
+            case ("mate", 4):
+                _materials[key] = SplitMaterials(pixels, plane);
+                break;
+            case ("bake.extm", 1):
+                _bakes[key] = pixels[..plane];
+                break;
+            case ("water.extm", WaterStride) when side == WaterGrid:
+                _water[key] = pixels[..WaterBytes];
+                _waterRange[key] = WaterRange(pixels);
+                break;
+            case ("grass.extm", GrassStride) when side == WaterGrid:
+                _grass[key] = pixels[..GrassBytes];
+                break;
+            case ("hght", 2):
+                ushort[] heights = new ushort[plane];
+                Buffer.BlockCopy(pixels, 0, heights, 0, plane * 2);
+                _heights[key] = heights;
+                break;
+        }
+    }
+
+    private (byte[] A, byte[] B, byte[] Blend) SplitMaterials(byte[] pixels, int plane)
+    {
+        byte[] a = new byte[plane], b = new byte[plane], bl = new byte[plane];
+        for (int i = 0; i < plane; i++)
+        {
+            byte ia = pixels[i * 4], ib = pixels[i * 4 + 1];
+            a[i] = ia < _indexToLayer.Length ? _indexToLayer[ia] : MaterialLayers.NoMaterial;
+            b[i] = ib < _indexToLayer.Length ? _indexToLayer[ib] : MaterialLayers.NoMaterial;
+            bl[i] = pixels[i * 4 + 2];
+        }
+        return (a, b, bl);
+    }
+
+    private static (ushort Min, ushort Max) WaterRange(byte[] water)
+    {
+        ushort min = ushort.MaxValue, max = 0;
+        for (int o = 0; o < WaterBytes; o += WaterStride)
+        {
+            if (!Wet(water, o)) continue;
+            ushort h = (ushort)(water[o] | water[o + 1] << 8);
+            min = Math.Min(min, h);
+            max = Math.Max(max, h);
+        }
+        return min > max ? ((ushort)0, (ushort)0) : (min, max);
     }
 
     private static (byte[] A, byte[] B, byte[] Blend) DecodeMaterials(byte[] d)

@@ -155,6 +155,55 @@ public static class MateArchive
         return grid;
     }
 
+    /// <summary>
+    /// An Ocarina of Time material tile as a grid of index A, index B, blend and a spare byte per
+    /// texel. These are the stored indices; <see cref="TerrainScene.MaterialIndexToLayer"/> names
+    /// their layers, which differ by scene.
+    /// </summary>
+    public static byte[] DecodeTarb(byte[] file, out int grid)
+    {
+        Tarb tile = Tarb.Read(file);
+        grid = tile.Grid;
+        return tile.Pixels(4, 4);
+    }
+
+    /// <summary>
+    /// <see cref="Rewrite"/> for an Ocarina of Time material tile, over stored indices. The file
+    /// is left as it was if no texel changes; otherwise it is replaced, and may change size.
+    /// </summary>
+    /// <returns>How many texels changed.</returns>
+    public static int RewriteTarb(
+        ref byte[] file,
+        Func<int, int, (byte A, byte B, byte Blend), (byte A, byte B, byte Blend)> map,
+        int level = 6)
+    {
+        Tarb tile = Tarb.Read(file);
+        byte[] pixels = tile.Pixels(4, 4);
+        int grid = tile.Grid, changed = 0;
+
+        for (int y = 0; y < grid; y++)
+        {
+            for (int x = 0; x < grid; x++)
+            {
+                int o = (y * grid + x) * 4;
+                var stored = (pixels[o], pixels[o + 1], pixels[o + 2]);
+                var want = map(x, y, stored);
+                if (want == stored) continue;
+
+                pixels[o] = want.A;
+                pixels[o + 1] = want.B;
+                pixels[o + 2] = want.Blend;
+                changed++;
+            }
+        }
+
+        if (changed == 0) return 0;
+
+        tile.SetPixels(pixels, 4, 4);
+        file = tile.Write(level);
+        return changed;
+    }
+
     private static byte LayerOf(byte index) =>
         index < MaterialLayers.IndexToLayer.Length ? MaterialLayers.IndexToLayer[index] : MaterialLayers.NoMaterial;
 

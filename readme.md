@@ -1,7 +1,7 @@
 # TscbSharp
 
-A C# reader for the terrain scenes under `TerrainArc` in *Tears of the Kingdom* - the `.tscb`
-quadtree and the `.hght` and `.mate` archives it indexes.
+A C# reader for the terrain scenes under `TerrainArc` in *Tears of the Kingdom* and the Switch 2
+*Ocarina of Time* - the `.tscb` quadtree and the `.hght` and `.mate` archives it indexes.
 
 ```csharp
 TerrainScene scene = TerrainScene.Open(@"romfs\TerrainArc", "MainField")!;
