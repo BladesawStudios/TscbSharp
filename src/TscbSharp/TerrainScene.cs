@@ -654,6 +654,10 @@ public sealed class TerrainScene
     public (int LayerA, int LayerB, float Blend)? SampleMaterial(float x, float z)
         => SampleMaterial(_levels.Count - 1, x, z);
 
+    /// <summary>
+    /// A tile's two materials and their blend at each sample, by material id: see
+    /// <see cref="MaterialLayers.LayerOf"/>. An Ocarina of Time tile's are plain layers.
+    /// </summary>
     public (byte[] A, byte[] B, byte[] Blend)? MaterialsOf(Tile tile)
     {
         string key = KeyOf(tile.Name);
@@ -983,11 +987,11 @@ public sealed class TerrainScene
                 // Past the end of the table is ground the archives name no material for, and
                 // it is rare - a tenth of a per cent. Clamping it onto the last entry instead,
                 // which is what this did, merged it with material 125 and lost both.
-                a[row + x] = ra < MaterialLayers.IndexToLayer.Length
-                    ? MaterialLayers.IndexToLayer[ra]
+                a[row + x] = ra < MaterialLayers.IndexToId.Length
+                    ? MaterialLayers.IndexToId[ra]
                     : MaterialLayers.NoMaterial;
-                b[row + x] = rb < MaterialLayers.IndexToLayer.Length
-                    ? MaterialLayers.IndexToLayer[rb]
+                b[row + x] = rb < MaterialLayers.IndexToId.Length
+                    ? MaterialLayers.IndexToId[rb]
                     : MaterialLayers.NoMaterial;
                 bl[row + x] = (byte)rbl;
             }
@@ -1054,8 +1058,8 @@ public sealed class TerrainScene
             {
                 if (SampleMaterial(minX + (x + 0.5f) * sx, wz) is not (int a, int b, float blend)) continue;
                 int o = (y * width + x) * 3;
-                map[o] = (byte)a;
-                map[o + 1] = (byte)b;
+                map[o] = IsOcarina ? (byte)a : MaterialLayers.LayerOf((byte)a);
+                map[o + 1] = IsOcarina ? (byte)b : MaterialLayers.LayerOf((byte)b);
                 map[o + 2] = (byte)Math.Clamp(blend * 255f, 0f, 255f);
                 any = true;
             }

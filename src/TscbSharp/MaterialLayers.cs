@@ -23,6 +23,32 @@ public static class MaterialLayers
     public static readonly byte[] LayerToIndex = BuildLayerToIndex();
 
     /// <summary>
+    /// Set in a material's id where the index is not the first that names its layer: another
+    /// material that draws the same texture, with tiling, detail and relief of its own.
+    /// </summary>
+    public const byte Other = 0x80;
+
+    /// <summary>
+    /// Each index as an id: its layer, with <see cref="Other"/> set where an earlier index names
+    /// the layer too. 31 and 76 come out the same, and hold the same values in every scene.
+    /// </summary>
+    public static readonly byte[] IndexToId =
+        [.. IndexToLayer.Select((layer, index) => LayerToIndex[layer] == index ? layer : (byte)(layer | Other))];
+
+    /// <summary>The layer an id draws.</summary>
+    public static byte LayerOf(byte id) => id == NoMaterial ? id : (byte)(id & ~Other);
+
+    /// <summary>
+    /// The first index an id stands for, or the layer's own where nothing else names the layer.
+    /// </summary>
+    public static byte IndexOf(byte id)
+    {
+        int index = Array.IndexOf(IndexToId, id);
+        if (index >= 0) return (byte)index;
+        return LayerOf(id) is var layer && layer <= MaxLayer ? LayerToIndex[layer] : NoMaterial;
+    }
+
+    /// <summary>
     /// The first index naming each layer. Where several do, the later ones are the game's own
     /// spares: its material table calls 31 and 76 unused and 29 and 30 not to be overwritten,
     /// so writing a layer back has to land on the first.

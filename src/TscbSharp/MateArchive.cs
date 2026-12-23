@@ -16,9 +16,9 @@ namespace TscbSharp;
 /// size does not change, so the resource size table needs no edit either. The game reads a
 /// plain zstd frame without the dictionary, which is what is written.
 ///
-/// A layer is not an index: several indices name the same layer. A texel whose layer is
-/// unchanged keeps the index it had, so rewriting a tile with nothing painted on it gives back
-/// the same bytes.
+/// A layer is not an index: several indices name the same layer, and an id says which of them a
+/// texel holds (<see cref="MaterialLayers.Other"/>). A texel whose id is unchanged keeps the index
+/// it had, so rewriting a tile with nothing painted on it gives back the same bytes.
 /// </remarks>
 public static class MateArchive
 {
@@ -76,7 +76,7 @@ public static class MateArchive
 
     /// <summary>
     /// Rewrites one entry texel by texel. <paramref name="map"/> is given each texel's
-    /// position and its layers and blend as stored, and returns what it should hold.
+    /// position and its material ids and blend as stored, and returns what it should hold.
     /// </summary>
     /// <returns>How many texels changed.</returns>
     public static int Rewrite(
@@ -104,7 +104,7 @@ public static class MateArchive
 
             for (int x = 0; x < Grid; x++)
             {
-                var stored = (LayerOf(ra[x]), LayerOf(rb[x]), rbl[x]);
+                var stored = (IdOf(ra[x]), IdOf(rb[x]), rbl[x]);
                 var want = map(x, y, stored);
                 if (want == stored) continue;
 
@@ -129,8 +129,8 @@ public static class MateArchive
     }
 
     /// <summary>
-    /// One entry as a grid of layer A, layer B, blend and a spare byte per texel - the layers
-    /// the texture array is addressed by, not the indices stored.
+    /// One entry as a grid of material A, material B, blend and a spare byte per texel - ids, whose
+    /// layers the texture array is addressed by, not the indices stored.
     /// </summary>
     public static byte[] Decode(ReadOnlySpan<byte> entry)
     {
@@ -147,8 +147,8 @@ public static class MateArchive
                 bl = (bl + entry[row + x + Plane * 2]) & 0xFF;
 
                 int o = (row + x) * 4;
-                grid[o] = LayerOf((byte)a);
-                grid[o + 1] = LayerOf((byte)b);
+                grid[o] = IdOf((byte)a);
+                grid[o + 1] = IdOf((byte)b);
                 grid[o + 2] = (byte)bl;
             }
         }
@@ -204,14 +204,14 @@ public static class MateArchive
         return changed;
     }
 
-    private static byte LayerOf(byte index) =>
-        index < MaterialLayers.IndexToLayer.Length ? MaterialLayers.IndexToLayer[index] : MaterialLayers.NoMaterial;
+    private static byte IdOf(byte index) =>
+        index < MaterialLayers.IndexToId.Length ? MaterialLayers.IndexToId[index] : MaterialLayers.NoMaterial;
 
-    /// <summary>The index to store for a layer, keeping the one already there if it names it.</summary>
-    private static byte IndexFor(byte layer, byte had)
+    /// <summary>The index to store for an id, keeping the one already there if it has that id.</summary>
+    private static byte IndexFor(byte id, byte had)
     {
-        if (LayerOf(had) == layer) return had;
-        if (layer == MaterialLayers.NoMaterial) return 0xFF;
-        return layer <= MaterialLayers.MaxLayer ? MaterialLayers.LayerToIndex[layer] : had;
+        if (IdOf(had) == id) return had;
+        if (id == MaterialLayers.NoMaterial) return 0xFF;
+        return MaterialLayers.LayerOf(id) <= MaterialLayers.MaxLayer ? MaterialLayers.IndexOf(id) : had;
     }
 }
