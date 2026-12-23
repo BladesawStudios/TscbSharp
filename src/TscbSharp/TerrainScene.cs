@@ -33,6 +33,7 @@ public sealed class TerrainScene
 
     private readonly List<Level> _levels = [];
     private readonly Dictionary<string, (byte[] A, byte[] B, byte[] Blend)> _materials = [];
+    private readonly Dictionary<string, bool[]> _walls = [];
 
     /// <summary>The tile the last material sample came from, and its grids. See SampleMaterial.</summary>
     private string? _lastMateName;
@@ -92,6 +93,9 @@ public sealed class TerrainScene
     public List<(float U, float V)> MaterialScales { get; private set; } = [];
 
     public List<float> MaterialMicro { get; private set; } = [];
+
+    /// <summary>How strongly each material's normal map, stretched wide, shapes the ground seen from far off.</summary>
+    public List<float> MaterialRelief { get; private set; } = [];
 
     public uint Version { get; private set; }
 
@@ -253,6 +257,7 @@ public sealed class TerrainScene
 
         MaterialScales = new List<(float U, float V)>(matCount);
         MaterialMicro = new List<float>(matCount);
+        MaterialRelief = new List<float>(matCount);
         for (int i = 0; i < matCount; i++)
         {
             int field = matArray + i * 4;
@@ -262,12 +267,14 @@ public sealed class TerrainScene
             {
                 MaterialScales.Add((1f, 1f));
                 MaterialMicro.Add(0f);
+                MaterialRelief.Add(0f);
                 continue;
             }
 
             layers[i] = (byte)U32(info);
             MaterialScales.Add((F32(info + 0x10), F32(info + 0x14)));
             MaterialMicro.Add(F32(info + 0x20));
+            MaterialRelief.Add(F32(info + 0x24));
         }
 
         if (IsOcarina) _indexToLayer = layers;
@@ -654,6 +661,12 @@ public sealed class TerrainScene
         return Load(tile.Name, "mate") && _materials.TryGetValue(key, out m) ? m : null;
     }
 
+    /// <summary>
+    /// Which of this tile's samples lay their textures down the wall they stand on, rather than from above, or null where the
+    /// tile ships no materials. The game does so only where the ground there is steeper than it is flat.
+    /// </summary>
+    public bool[]? WallsOf(Tile tile) => MaterialsOf(tile) is null ? null : _walls.GetValueOrDefault(KeyOf(tile.Name));
+
     /// <summary>This tile's baked lighting, or null where none ships for it.</summary>
     public byte[]? BakeOf(Tile tile)
     {
@@ -847,7 +860,11 @@ public sealed class TerrainScene
 
                 if (kind == "mate")
                 {
-                    if (bytes.Length == Plane * 4) _materials[key] = DecodeMaterials(bytes);
+                    if (bytes.Length == Plane * 4)
+                    {
+                        _materials[key] = DecodeMaterials(bytes);
+                        _walls[key] = DecodeWalls(bytes);
+                    }
                 }
                 else if (kind == "bake.extm")
                 {
@@ -906,6 +923,7 @@ public sealed class TerrainScene
         {
             case ("mate", 4):
                 _materials[key] = SplitMaterials(pixels, plane);
+                _walls[key] = [.. Enumerable.Range(0, plane).Select(i => pixels[i * 4 + 3] >= WallFlag)];
                 break;
             case ("bake.extm", 1):
                 _bakes[key] = pixels[..plane];
@@ -975,6 +993,24 @@ public sealed class TerrainScene
             }
         }
         return (a, b, bl);
+    }
+
+    // A value in a material file's fourth plane from here up marks the sample as a wall.
+    private const int WallFlag = 128;
+
+    private static bool[] DecodeWalls(byte[] d)
+    {
+        bool[] walls = new bool[Plane];
+        for (int y = 0; y < Grid; y++)
+        {
+            int run = 0, row = y * Grid;
+            for (int x = 0; x < Grid; x++)
+            {
+                run = (run + d[row + x + Plane * 3]) & 0xFF;
+                walls[row + x] = run >= WallFlag;
+            }
+        }
+        return walls;
     }
 
     private static ushort[] DecodeHeights(byte[] d)

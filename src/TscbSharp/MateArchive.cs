@@ -9,7 +9,7 @@ namespace TscbSharp;
 /// <remarks>
 /// The archive is a zstd frame around a SARC of four tiles, each 270,400 bytes: four planes of
 /// the 260 x 260 grid. The first two hold material indices and the third the blend, each row
-/// stored as running deltas from zero; the fourth is not decoded and is left exactly as it was.
+/// stored as running deltas from zero; the fourth marks walls and is left exactly as it was.
 ///
 /// Entries are patched where they lie. Every entry is the same size before and after, so the
 /// SARC's node and name tables stay valid and no SARC writer is needed, and the decompressed
